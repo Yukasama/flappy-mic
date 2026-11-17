@@ -12,8 +12,8 @@ const $ = (id) => document.getElementById(id);
 const cv = $('game'), g = cv.getContext('2d');
 const storedSettings = JSON.parse(localStorage.getItem('settings') || '{}');
 const settings = {
-  threshold: storedSettings.threshold ?? 55,
-  sound: storedSettings.sound ?? true,
+  threshold: storedSettings.threshold ?? 35,
+  volume: storedSettings.volume ?? 100,
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
 localStorage.removeItem('rounds');
@@ -66,12 +66,13 @@ const ac = new AudioContext();
 let analyser, buf, micStarting;
 
 function tone(f1, f2, dur, type = 'square', vol = 0.12, delay = 0) {
-  if (!settings.sound) return;
+  const masterVolume = settings.volume / 100;
+  if (masterVolume <= 0) return;
   const t = ac.currentTime + delay, o = ac.createOscillator(), a = ac.createGain();
   o.type = type;
   o.frequency.setValueAtTime(f1, t);
   o.frequency.exponentialRampToValueAtTime(f2, t + dur);
-  a.gain.setValueAtTime(vol, t);
+  a.gain.setValueAtTime(vol * masterVolume, t);
   a.gain.exponentialRampToValueAtTime(0.001, t + dur);
   o.connect(a).connect(ac.destination);
   o.start(t);
@@ -303,7 +304,8 @@ function updatePausePanel() {
 function syncSettingsUi() {
   $('threshold').value = settings.threshold;
   $('thresholdVal').textContent = settings.threshold;
-  $('sound').checked = settings.sound;
+  $('volume').value = settings.volume;
+  $('volumeVal').textContent = settings.volume;
 }
 
 const threshold = $('threshold');
@@ -312,8 +314,10 @@ threshold.oninput = () => {
   $('thresholdVal').textContent = threshold.value;
   saveSettings();
 };
-$('sound').onchange = () => {
-  settings.sound = $('sound').checked;
+const volume = $('volume');
+volume.oninput = () => {
+  settings.volume = +volume.value;
+  $('volumeVal').textContent = volume.value;
   saveSettings();
 };
 $('resume').onclick = togglePause;
