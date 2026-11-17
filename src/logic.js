@@ -1,15 +1,15 @@
 // Pure game/mic logic, kept separate so test/logic.test.js can run it in Node.
 
-// Fires once per sound: needs the level to drop back below the threshold before it can fire again,
-// and never faster than cooldownMs (a noisy blow wobbles around the threshold).
+// Fires once per sound: the level needs to drop back below the threshold before
+// the next sound can trigger another jump.
 export function createTrigger() {
   let armed = true;
-  let last = -Infinity;
-  return (level, threshold, cooldownMs, now) => {
-    if (level < threshold) armed = true;
-    if (!armed || level < threshold || now - last < cooldownMs) return false;
+  return (level, threshold) => {
+    // A little hysteresis prevents a noisy microphone from getting stuck
+    // above the trigger value after a jump, without adding a time lockout.
+    if (level < Math.max(1, threshold * 0.65)) armed = true;
+    if (!armed || level < threshold) return false;
     armed = false;
-    last = now;
     return true;
   };
 }

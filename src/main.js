@@ -5,24 +5,48 @@ import { createTrigger, levelOf, hitsPillar } from './logic.js';
 const W = 288, H = 512, GROUND = 400, BX = 68, R = 12;
 const GRAVITY = 1500, FLAP = 390, MAX_FALL = 650;
 const SPEED = 120, PW = 52, GAP = 112, SPACING = 174;
+const START_BUTTON = { y: 274, w: 116, h: 70 };
+const RESTART_DELAY = 1000;
 
 const $ = (id) => document.getElementById(id);
 const cv = $('game'), g = cv.getContext('2d');
-cv.width = W * 2; cv.height = H * 2; // 2x for sharp text on HiDPI screens
-g.scale(2, 2);
-
-const settings = { threshold: 55, cooldown: 250, sound: true, ...JSON.parse(localStorage.getItem('settings') || '{}') };
+const storedSettings = JSON.parse(localStorage.getItem('settings') || '{}');
+const settings = {
+  threshold: storedSettings.threshold ?? 55,
+  sound: storedSettings.sound ?? true,
+};
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
-const rounds = JSON.parse(localStorage.getItem('rounds') || '[]');
-const storeRounds = () => localStorage.setItem('rounds', JSON.stringify(rounds));
-const best = () => Math.max(0, ...rounds.map((r) => r.score));
+localStorage.removeItem('rounds');
 
 let state = 'idle'; // idle | ready | play | over
-let paused = false, roundName = '', score = 0, record = false;
+let paused = false, score = 0, restartAt = 0;
+let lastScore = Number(localStorage.getItem('lastScore') || 0);
 let y = H / 2 - 20, vy = 0, pillars = [], groundX = 0;
+let trigger = createTrigger();
+
+const view = { width: 0, height: 0, scale: 1, worldWidth: W, offsetX: 0, offsetY: 0, dpr: 1 };
+
+function resizeCanvas() {
+  view.width = window.innerWidth;
+  view.height = window.innerHeight;
+  view.dpr = Math.min(2, window.devicePixelRatio || 1);
+  // Fill the whole window vertically and extend the playfield horizontally.
+  // This keeps the pixel art crisp without leaving plain side bars on wide windows.
+  view.scale = view.height / H;
+  view.worldWidth = Math.max(W, view.width / view.scale);
+  view.offsetX = 0;
+  view.offsetY = 0;
+  cv.width = Math.max(1, Math.round(view.width * view.dpr));
+  cv.height = Math.max(1, Math.round(view.height * view.dpr));
+}
+
+function screenWidth() { return view.worldWidth; }
+function startButton() { return { ...START_BUTTON, x: (screenWidth() - START_BUTTON.w) / 2 }; }
 
 const atlas = new Image();
 atlas.src = new URL('./assets/flappy-atlas.png', import.meta.url).href;
+const titleImage = new Image();
+titleImage.src = new URL('./assets/flappymic-title.png', import.meta.url).href;
 
 const sprites = {
   background: [0, 0, 288, 512],
@@ -32,15 +56,14 @@ const sprites = {
   bird0: [0, 969, 48, 48],
   bird1: [56, 969, 48, 48],
   bird2: [112, 969, 48, 48],
-  title: [702, 182, 178, 48],
+  play: [702, 234, 116, 70],
   ready: [584, 116, 196, 62],
   gameOver: [784, 116, 204, 54],
 };
 
 // ---------- Audio: sound effects + mic ----------
 const ac = new AudioContext();
-let analyser, buf, micStarting, sfxUntil = 0;
-const trigger = createTrigger();
+let analyser, buf, micStarting;
 
 function tone(f1, f2, dur, type = 'square', vol = 0.12, delay = 0) {
   if (!settings.sound) return;
@@ -53,7 +76,6 @@ function tone(f1, f2, dur, type = 'square', vol = 0.12, delay = 0) {
   o.connect(a).connect(ac.destination);
   o.start(t);
   o.stop(t + dur);
-  sfxUntil = Math.max(sfxUntil, t + dur + 0.1); // speakers → mic must not count as a jump
 }
 const sfx = {
   flap: () => tone(260, 620, 0.08, 'triangle', 0.25),
@@ -67,7 +89,7 @@ function startMic() {
     .then(() => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } }))
     .then((stream) => {
       analyser = ac.createAnalyser();
-      analyser.fftSize = 1024;
+      analyser.fftSize = 512;
       buf = new Float32Array(analyser.fftSize);
       ac.createMediaStreamSource(stream).connect(analyser);
       $('micError').hidden = true;
@@ -85,27 +107,18 @@ function micLevel() {
 }
 
 // ---------- Game ----------
-function newGame() {
-  endRound();
+function startRound() {
   ac.resume();
   startMic();
-  roundName = $('roundName').value.trim() || `Runde ${rounds.length + 1}`;
-  $('roundName').value = '';
-  y = H / 2 - 20; vy = 0; pillars = []; score = 0; record = false;
-  state = 'ready';
-  updateUi();
-}
-
-function endRound() {
-  if (state === 'play') {
-    record = score > 0 && score > best();
-    rounds.push({ name: roundName, score });
-    storeRounds();
-    renderRounds();
-    state = 'over';
-  } else if (state === 'ready') state = 'idle';
+  y = H / 2 - 20;
+  vy = 0;
+  pillars = [];
+  score = 0;
+  restartAt = 0;
   paused = false;
-  updateUi();
+  trigger = createTrigger();
+  state = 'ready';
+  updatePausePanel();
 }
 
 function jump() {
@@ -117,21 +130,32 @@ function jump() {
 }
 
 function togglePause() {
-  if (state !== 'play' && state !== 'ready') return;
+  if (state !== 'idle' && state !== 'play' && state !== 'ready' && state !== 'over') return;
   paused = !paused;
-  updateUi();
+  if (!paused) ac.resume();
+  updatePausePanel();
 }
 
 function die() {
   sfx.hit();
-  endRound();
+  lastScore = score;
+  localStorage.setItem('lastScore', String(lastScore));
+  state = 'over';
+  paused = false;
+  restartAt = performance.now() + RESTART_DELAY;
+  updatePausePanel();
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function update(dt) {
   if (paused) return;
-  if (state === 'over') { // let the bird drop to the ground
+  if (state === 'over') {
+    if (performance.now() >= restartAt) {
+      startRound();
+      return;
+    }
+    // Let the bird drop while the game-over screen counts down.
     vy = Math.min(vy + GRAVITY * dt, MAX_FALL);
     y = Math.min(y + vy * dt, GROUND - R);
     return;
@@ -144,11 +168,17 @@ function update(dt) {
   y += vy * dt;
   if (y < R) { y = R; vy = 0; }
 
-  const last = pillars[pillars.length - 1];
-  if (!last || last.x < W - SPACING) {
-    const lo = 60 + GAP / 2, hi = GROUND - 60 - GAP / 2;
-    const prev = last ? last.gapY : H / 2;
-    pillars.push({ x: W, gapY: clamp(prev + (Math.random() * 2 - 1) * 170, lo, hi), scored: false });
+  const lo = 60 + GAP / 2, hi = GROUND - 60 - GAP / 2;
+  if (!pillars.length) {
+    pillars.push({ x: BX + 220, gapY: H / 2, scored: false });
+  }
+  while (pillars[pillars.length - 1].x < screenWidth()) {
+    const last = pillars[pillars.length - 1];
+    pillars.push({
+      x: last.x + SPACING,
+      gapY: clamp(last.gapY + (Math.random() * 2 - 1) * 170, lo, hi),
+      scored: false,
+    });
   }
   for (const p of pillars) {
     p.x -= SPEED * dt;
@@ -164,6 +194,13 @@ function sprite(name, dx, dy, dw = sprites[name][2], dh = sprites[name][3]) {
   if (!atlas.complete || !atlas.naturalWidth) return;
   const [sx, sy, sw, sh] = sprites[name];
   g.drawImage(atlas, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+function drawTitle() {
+  if (!titleImage.complete || !titleImage.naturalWidth) return;
+  const width = Math.min(220, screenWidth() - 32);
+  const height = width * titleImage.naturalHeight / titleImage.naturalWidth;
+  g.drawImage(titleImage, (screenWidth() - width) / 2, 70, width, height);
 }
 
 function text(s, x, ty, size) {
@@ -191,9 +228,7 @@ function drawPipePair(p) {
 }
 
 function drawLand() {
-  for (let x = -groundX; x < W; x += sprites.land[2]) sprite('land', x, GROUND);
-  // The last tile can leave a gap while the image is still loading.
-  if (groundX > W) sprite('land', W - groundX, GROUND);
+  for (let x = -groundX; x < screenWidth(); x += sprites.land[2]) sprite('land', x, GROUND);
 }
 
 function drawScore() {
@@ -208,92 +243,114 @@ function drawScore() {
       [620, 412, 16, 20],
     ][n];
     if (atlas.complete && atlas.naturalWidth) {
-      g.drawImage(atlas, sx, sy, sw, sh, W / 2 - width / 2 + i * 16, 18, sw, sh);
+      g.drawImage(atlas, sx, sy, sw, sh, screenWidth() / 2 - width / 2 + i * 16, 18, sw, sh);
     }
   });
 }
 
 function draw() {
   g.save();
+  g.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  g.fillStyle = '#70c7d1';
+  g.fillRect(0, 0, view.width, view.height);
+  g.setTransform(
+    view.dpr * view.scale, 0, 0, view.dpr * view.scale,
+    view.dpr * view.offsetX, view.dpr * view.offsetY,
+  );
   g.imageSmoothingEnabled = false;
-  sprite('background', 0, 0);
+  for (let x = 0; x < screenWidth(); x += sprites.background[2]) sprite('background', x, 0);
 
   for (const p of pillars) drawPipePair(p);
   drawLand();
 
   if (state === 'idle') {
-    sprite('title', (W - sprites.title[2]) / 2, 82);
+    const button = startButton();
+    drawTitle();
     drawBird();
-    text('NEUES SPIEL', W / 2, 330, 15);
-    text('oder Leertaste', W / 2, 358, 11);
+    sprite('play', button.x, button.y);
+    text('START', screenWidth() / 2, 366, 11);
     g.restore();
     return;
   }
 
   drawBird();
-  drawScore();
+  if (state === 'play' || state === 'over') drawScore();
 
   if (state === 'ready' && !paused) {
-    sprite('ready', (W - sprites.ready[2]) / 2, 76);
-    text('Mach ein Geräusch!', W / 2, 168, 11);
+    sprite('ready', (screenWidth() - sprites.ready[2]) / 2, 76);
+    text('WARTE AUF EIN LAUTES', screenWidth() / 2, 166, 9);
+    text('GERÄUSCH', screenWidth() / 2, 184, 11);
+    text(`Last Score: ${lastScore}`, screenWidth() / 2, 210, 10);
   }
 
   if (paused || state === 'over') {
     g.fillStyle = 'rgba(52, 65, 55, 0.28)';
-    g.fillRect(0, 0, W, H);
-    if (paused) text('PAUSE', W / 2, 244, 24);
+    g.fillRect(0, 0, screenWidth(), H);
+    if (paused) text('PAUSE', screenWidth() / 2, 244, 24);
     else {
-      sprite('gameOver', (W - sprites.gameOver[2]) / 2, 140);
-      text(`${score} ${score === 1 ? 'PUNKT' : 'PUNKTE'}`, W / 2, 220, 14);
-      if (record) text('NEUER REKORD!', W / 2, 252, 11);
+      sprite('gameOver', (screenWidth() - sprites.gameOver[2]) / 2, 140);
+      text(`${score} ${score === 1 ? 'PUNKT' : 'PUNKTE'}`, screenWidth() / 2, 220, 14);
     }
   }
   g.restore();
 }
 
 // ---------- UI ----------
-function updateUi() {
-  const active = state === 'ready' || state === 'play';
-  $('pause').disabled = $('end').disabled = !active;
-  $('pause').textContent = paused ? 'Weiter' : 'Pause';
-  $('roundName').placeholder = `Runde ${rounds.length + 1}`;
+function updatePausePanel() {
+  $('pausePanel').hidden = !paused;
 }
 
-function renderRounds() {
-  const top = best();
-  $('rounds').replaceChildren(...rounds.map((r, i) => {
-    const li = document.createElement('li');
-    li.className = top > 0 && r.score === top ? 'best' : '';
-    li.innerHTML = '<input type="text" maxlength="40" aria-label="Rundenname"><b></b><button aria-label="Runde löschen" title="Runde löschen">✕</button>';
-    const [name, pts, del] = li.children;
-    name.value = r.name;
-    pts.textContent = r.score;
-    name.onchange = () => { r.name = name.value.trim() || r.name; name.value = r.name; storeRounds(); };
-    del.onclick = () => { rounds.splice(i, 1); storeRounds(); renderRounds(); updateUi(); };
-    return li;
-  }).reverse());
+function syncSettingsUi() {
+  $('threshold').value = settings.threshold;
+  $('thresholdVal').textContent = settings.threshold;
+  $('sound').checked = settings.sound;
 }
 
-for (const [id, unit] of [['threshold', ''], ['cooldown', ' ms']]) {
-  const el = $(id);
-  el.value = settings[id];
-  const show = () => { settings[id] = +el.value; $(id + 'Val').textContent = el.value + unit; saveSettings(); };
-  el.oninput = show;
-  show();
-}
-$('sound').checked = settings.sound;
-$('sound').onchange = () => { settings.sound = $('sound').checked; saveSettings(); };
-$('newGame').onclick = newGame;
-$('pause').onclick = togglePause;
-$('end').onclick = endRound;
+const threshold = $('threshold');
+threshold.oninput = () => {
+  settings.threshold = +threshold.value;
+  $('thresholdVal').textContent = threshold.value;
+  saveSettings();
+};
+$('sound').onchange = () => {
+  settings.sound = $('sound').checked;
+  saveSettings();
+};
+$('resume').onclick = togglePause;
 
-const typing = (e) => e.target.matches('input[type=text]');
-addEventListener('keydown', (e) => {
-  if (typing(e)) { if (e.key === 'Enter' && e.target.id === 'roundName') newGame(); return; }
-  if (e.code === 'Space') { e.preventDefault(); jump(); } // keyboard fallback, preventDefault stops focused buttons from firing
-  else if (e.code === 'KeyP' || e.code === 'Escape') togglePause();
+function worldPoint(e) {
+  const rect = cv.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left - view.offsetX) / view.scale,
+    y: (e.clientY - rect.top - view.offsetY) / view.scale,
+  };
+}
+
+cv.addEventListener('pointerdown', (e) => {
+  ac.resume();
+  if (paused) return;
+  const point = worldPoint(e);
+  if (state === 'idle') {
+    const button = startButton();
+    if (point.x >= button.x && point.x <= button.x + button.w &&
+        point.y >= button.y && point.y <= button.y + button.h) startRound();
+    return;
+  }
+  if (state === 'ready' || state === 'play') jump();
 });
-addEventListener('keyup', (e) => { if (e.code === 'Space' && !typing(e)) e.preventDefault(); });
+
+addEventListener('keydown', (e) => {
+  if (e.code === 'Escape') {
+    e.preventDefault();
+    togglePause();
+  } else if (e.code === 'Space') {
+    e.preventDefault();
+    if (state === 'idle') startRound();
+    else jump();
+  }
+});
+addEventListener('keyup', (e) => { if (e.code === 'Space') e.preventDefault(); });
+addEventListener('resize', resizeCanvas);
 addEventListener('pointerdown', () => ac.resume());
 
 let prev = performance.now();
@@ -301,7 +358,7 @@ function frame(t) {
   const dt = Math.min((t - prev) / 1000, 1 / 30); // clamp so a stalled frame can't tunnel through pillars
   prev = t;
   const level = micLevel();
-  if (ac.currentTime >= sfxUntil && trigger(level, settings.threshold, settings.cooldown, t)) jump();
+  if (!paused && (state === 'ready' || state === 'play') && trigger(level, settings.threshold)) jump();
   $('level').style.width = level + '%';
   $('mark').style.left = settings.threshold + '%';
   $('meter').classList.toggle('hot', level >= settings.threshold);
@@ -310,7 +367,7 @@ function frame(t) {
   requestAnimationFrame(frame);
 }
 
-startMic();
-renderRounds();
-updateUi();
+resizeCanvas();
+syncSettingsUi();
+updatePausePanel();
 requestAnimationFrame(frame);

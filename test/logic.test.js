@@ -2,16 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTrigger, levelOf, hitsPillar } from '../src/logic.js';
 
-test('trigger: one jump per sound, cooldown blocks wobble', () => {
+test('trigger: one jump per sound, silence re-arms it', () => {
   const t = createTrigger();
-  assert.equal(t(80, 50, 200, 0), true);    // sound starts
-  assert.equal(t(90, 50, 200, 16), false);  // same sound continues
-  assert.equal(t(40, 50, 200, 50), false);  // wobble below
-  assert.equal(t(80, 50, 200, 70), false);  // back above, but inside cooldown
-  assert.equal(t(80, 50, 200, 250), true);  // cooldown over: wobble counts as new sound
-  assert.equal(t(90, 50, 200, 600), false); // held sound never re-fires
-  assert.equal(t(10, 50, 200, 620), false); // silence re-arms
-  assert.equal(t(60, 50, 200, 640), true);  // next sound
+  assert.equal(t(80, 50), true);   // sound starts
+  assert.equal(t(90, 50), false); // same sound continues
+  assert.equal(t(30, 50), false); // silence re-arms, but does not jump
+  assert.equal(t(80, 50), true);  // next sound starts immediately
+  assert.equal(t(90, 50), false); // held sound never re-fires
+  assert.equal(t(10, 50), false); // silence re-arms
+  assert.equal(t(60, 50), true);  // next sound
 });
 
 test('level: silence 0, full scale 100', () => {

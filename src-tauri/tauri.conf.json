@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Brüllvogel",
+  "productName": "FlappyMic",
   "version": "1.0.0",
-  "identifier": "com.yukasama.bruellvogel",
+  "identifier": "com.yukasama.flappymic",
   "build": { "frontendDist": "../src" },
   "app": {
-    "windows": [{ "title": "Brüllvogel", "width": 960, "height": 720, "minWidth": 720, "minHeight": 560 }],
+    "windows": [{ "title": "FlappyMic", "width": 960, "height": 720, "minWidth": 720, "minHeight": 560 }],
     "security": { "csp": null }
   },
   "bundle": {
