@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brüllvogel</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <canvas id="game" aria-label="Spielfeld"></canvas>
+  <aside>
+    <label>Rundenname <input id="roundName" type="text" maxlength="40"></label>
+    <div class="buttons">
+      <button id="newGame">Neues Spiel</button>
+      <button id="pause">Pause</button>
+      <button id="end">Runde beenden</button>
+    </div>
+
+    <section>
+      <h2>Mikrofon</h2>
+      <div class="meter" id="meter"><div id="level"></div><div id="mark"></div></div>
+      <p id="micError" hidden></p>
+      <label>Auslöse-Pegel <output id="thresholdVal"></output>
+        <input id="threshold" type="range" min="1" max="99"></label>
+      <label>Sperrzeit nach Sprung <output id="cooldownVal"></output>
+        <input id="cooldown" type="range" min="0" max="1000" step="10"></label>
+      <label class="row"><input id="sound" type="checkbox"> Sound</label>
+    </section>
+
+    <section>
+      <h2>Runden</h2>
+      <ol id="rounds"></ol>
+    </section>
+  </aside>
+</body>
+</html>

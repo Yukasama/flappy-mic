@@ -1,0 +1,40 @@
+# Builds installers for every OS: Actions tab → "build" → Run workflow, then download the artifacts.
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest # .exe (NSIS setup) + .msi, plus the portable bruellvogel.exe
+          - os: macos-latest   # .app + .dmg, runs on Intel and Apple Silicon
+            args: --target universal-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: ubuntu-latest  # .AppImage + .deb + .rpm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bruellvogel-${{ runner.os }}
+          path: |
+            src-tauri/target/**/release/bundle/
+            src-tauri/target/release/bruellvogel.exe
