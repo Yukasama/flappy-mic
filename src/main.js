@@ -5,6 +5,7 @@ import { createTrigger, levelOf, hitsPillar } from './logic.js';
 const W = 288, H = 512, GROUND = 400, BX = 68, R = 12;
 const GRAVITY = 1500, FLAP = 390, MAX_FALL = 650;
 const SPEED = 120, PW = 52, GAP = 112, SPACING = 174;
+const CHEAT_TARGET_OFFSET = 10;
 const START_BUTTON = { y: 274, w: 116, h: 70 };
 const RESTART_DELAY = 1000;
 
@@ -20,7 +21,9 @@ localStorage.removeItem('rounds');
 
 let state = 'idle'; // idle | ready | play | over
 let paused = false, score = 0, restartAt = 0;
+let cheatMode = settings.threshold === 7;
 let lastScore = Number(localStorage.getItem('lastScore') || 0);
+let highScore = Number(localStorage.getItem('highScore') ?? lastScore);
 let y = H / 2 - 20, vy = 0, pillars = [], groundX = 0;
 let trigger = createTrigger();
 
@@ -62,8 +65,8 @@ const sprites = {
 };
 
 // ---------- Audio: sound effects + mic ----------
-const ac = new AudioContext();
-let analyser, buf, micStarting;
+const ac = new AudioContext({ latencyHint: 'interactive' });
+let micNode, micStarting, inputLevel = 0;
 
 function tone(f1, f2, dur, type = 'square', vol = 0.12, delay = 0) {
   const masterVolume = settings.volume / 100;
@@ -87,12 +90,38 @@ const sfx = {
 function startMic() {
   // noiseSuppression would filter out blowing, autoGainControl would shift the level under the threshold slider
   micStarting ??= Promise.resolve()
-    .then(() => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } }))
-    .then((stream) => {
-      analyser = ac.createAnalyser();
-      analyser.fftSize = 512;
-      buf = new Float32Array(analyser.fftSize);
-      ac.createMediaStreamSource(stream).connect(analyser);
+    .then(() => navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: true,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: { ideal: 1 },
+      latency: { ideal: 0.01 },
+    } }))
+    .then(async (stream) => {
+      const source = ac.createMediaStreamSource(stream);
+      try {
+        await ac.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url).href);
+        micNode = new AudioWorkletNode(ac, 'mic-level', {
+          channelCount: 1,
+          channelCountMode: 'explicit',
+          outputChannelCount: [1],
+        });
+        micNode.port.onmessage = (e) => onMicLevel(e.data);
+        micNode.onprocessorerror = () => {
+          micNode.port.onmessage = null;
+          micNode.onprocessorerror = null;
+          source.disconnect();
+          micNode.disconnect();
+          pollMic(source);
+        };
+        source.connect(micNode);
+        micNode.connect(ac.destination);
+      } catch {
+        // Older webviews may not support worklets or loading their modules.
+        source.disconnect();
+        micNode?.disconnect();
+        pollMic(source);
+      }
       $('micError').hidden = true;
     })
     .catch((e) => {
@@ -101,10 +130,22 @@ function startMic() {
       $('micError').hidden = false;
     });
 }
-function micLevel() {
-  if (!analyser) return 0;
-  analyser.getFloatTimeDomainData(buf);
-  return levelOf(buf);
+function pollMic(source) {
+  const analyser = ac.createAnalyser();
+  analyser.fftSize = 512;
+  const samples = new Float32Array(analyser.fftSize);
+  source.connect(analyser);
+  setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    onMicLevel(levelOf(samples));
+  }, 4);
+}
+
+function onMicLevel(level) {
+  inputLevel = level;
+  // Evaluate every audio window, including the quiet ones between two renders.
+  // jump() handles pause, game-over and cheat mode before changing the bird.
+  if (trigger(level, settings.threshold)) jump();
 }
 
 // ---------- Game ----------
@@ -122,8 +163,9 @@ function startRound() {
   updatePausePanel();
 }
 
-function jump() {
+function jump(fromInput = true) {
   if (paused) return;
+  if (fromInput && cheatMode) return;
   if (state === 'ready') state = 'play';
   if (state !== 'play') return;
   vy = -FLAP;
@@ -141,6 +183,8 @@ function die() {
   sfx.hit();
   lastScore = score;
   localStorage.setItem('lastScore', String(lastScore));
+  highScore = Math.max(highScore, score);
+  localStorage.setItem('highScore', String(highScore));
   state = 'over';
   paused = false;
   restartAt = performance.now() + RESTART_DELAY;
@@ -148,6 +192,14 @@ function die() {
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function maybeCheatJump() {
+  // Use the same jump impulse as a real input. Only flap while descending and
+  // once the bird is below the centre of the next gap, so each jump is timed
+  // by the actual physics instead of moving the bird directly.
+  const next = pillars.find((p) => p.x + PW >= BX - (R - 2));
+  if (next && vy > 0 && y > next.gapY + CHEAT_TARGET_OFFSET) jump(false);
+}
 
 function update(dt) {
   if (paused) return;
@@ -282,6 +334,7 @@ function draw() {
     text('WARTE AUF EIN LAUTES', screenWidth() / 2, 166, 9);
     text('GERÄUSCH', screenWidth() / 2, 184, 11);
     text(`Last Score: ${lastScore}`, screenWidth() / 2, 210, 10);
+    text(`Highscore: ${highScore}`, screenWidth() / 2, 228, 10);
   }
 
   if (paused || state === 'over') {
@@ -311,6 +364,7 @@ function syncSettingsUi() {
 const threshold = $('threshold');
 threshold.oninput = () => {
   settings.threshold = +threshold.value;
+  cheatMode = settings.threshold === 7;
   $('thresholdVal').textContent = threshold.value;
   saveSettings();
 };
@@ -321,6 +375,10 @@ volume.oninput = () => {
   saveSettings();
 };
 $('resume').onclick = togglePause;
+$('resetHighScore').onclick = () => {
+  highScore = 0;
+  localStorage.setItem('highScore', '0');
+};
 
 function worldPoint(e) {
   const rect = cv.getBoundingClientRect();
@@ -347,6 +405,9 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Escape') {
     e.preventDefault();
     togglePause();
+  } else if (e.code === 'Digit7' || e.code === 'Numpad7') {
+    e.preventDefault();
+    if (!e.repeat) cheatMode = !cheatMode;
   } else if (e.code === 'Space') {
     e.preventDefault();
     if (state === 'idle') startRound();
@@ -361,11 +422,13 @@ let prev = performance.now();
 function frame(t) {
   const dt = Math.min((t - prev) / 1000, 1 / 30); // clamp so a stalled frame can't tunnel through pillars
   prev = t;
-  const level = micLevel();
-  if (!paused && (state === 'ready' || state === 'play') && trigger(level, settings.threshold)) jump();
-  $('level').style.width = level + '%';
+  if (!paused && cheatMode) {
+    if (state === 'ready') jump(false);
+    else if (state === 'play') maybeCheatJump();
+  }
+  $('level').style.width = inputLevel + '%';
   $('mark').style.left = settings.threshold + '%';
-  $('meter').classList.toggle('hot', level >= settings.threshold);
+  $('meter').classList.toggle('hot', inputLevel >= settings.threshold);
   update(dt);
   draw();
   requestAnimationFrame(frame);

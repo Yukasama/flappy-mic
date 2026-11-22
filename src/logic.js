@@ -5,21 +5,54 @@
 export function createTrigger() {
   let armed = true;
   return (level, threshold) => {
-    // A little hysteresis prevents a noisy microphone from getting stuck
-    // above the trigger value after a jump, without adding a time lockout.
-    if (level < Math.max(1, threshold * 0.65)) armed = true;
+    // Re-arm a fixed ~5 dB under the threshold. A percentage (was 65 %) demanded up to
+    // 17 dB of silence, so a noise floor just under the mark blocked every further jump.
+    if (level < Math.max(1, threshold - 8)) armed = true;
     if (!armed || level < threshold) return false;
     armed = false;
     return true;
   };
 }
 
-// RMS of a sample buffer as 0..100 (-60 dBFS..0 dBFS).
+// RMS of the loudest 512-sample stretch (hop 256) in the buffer as 0..100 (-60 dBFS..0 dBFS).
+// A short clap keeps its full level instead of being averaged away by the rest of the buffer.
+// Expects at least 512 samples.
 export function levelOf(samples) {
-  let sum = 0;
-  for (const v of samples) sum += v * v;
-  const db = 10 * Math.log10(sum / samples.length + 1e-10);
+  let max = 0;
+  for (let start = 0; start + 512 <= samples.length; start += 256) {
+    let sum = 0;
+    for (let i = start; i < start + 512; i++) sum += samples[i] * samples[i];
+    max = Math.max(max, sum / 512);
+  }
+  return levelFromPower(max);
+}
+
+function levelFromPower(power) {
+  const db = 10 * Math.log10(Math.max(0, power) + 1e-10);
   return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+}
+
+// Read every sample in order, with a fresh 10 ms RMS window every 5 ms.
+// Keeping only a recent window preserves the quiet gaps between voice inputs;
+// a maximum over a longer buffer hides those gaps and leaves the trigger disarmed.
+export function createLevelSampler(onLevel, sampleRate) {
+  const windowSize = Math.round(sampleRate * 0.01);
+  const hop = Math.round(sampleRate * 0.005);
+  const powers = new Float64Array(windowSize);
+  let position = 0, count = 0, sinceRead = 0, sum = 0;
+  return (samples) => {
+    for (const sample of samples) {
+      sum -= powers[position];
+      powers[position] = sample * sample;
+      sum += powers[position];
+      position = (position + 1) % windowSize;
+      count = Math.min(count + 1, windowSize);
+      if (++sinceRead >= hop) {
+        sinceRead = 0;
+        if (count === windowSize) onLevel(levelFromPower(sum / windowSize));
+      }
+    }
+  };
 }
 
 // Circle (bird) against a pillar pair at px..px+pw with a gap of `gap` centred on gapY.

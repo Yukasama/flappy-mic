@@ -111,3 +111,12 @@ input[type=range] { width: 100%; accent-color: #77b52b; }
 }
 
 .pause-card button:active { transform: translateY(2px); box-shadow: 0 1px 0 #9b501d; }
+
+#resetHighScore {
+  margin-top: 14px;
+  color: #6b624d;
+  background: transparent;
+  border-color: #8f814e;
+  box-shadow: none;
+  font-size: 13px;
+}
